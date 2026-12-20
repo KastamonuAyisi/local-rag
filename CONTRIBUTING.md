@@ -35,7 +35,7 @@ The test suite is fully offline and needs no Ollama installation:
 python -m unittest discover -s tests -v
 ```
 
-Tests run on Windows, macOS, and Linux, on Python 3.9 through 3.13. They use
+Tests run on Windows, macOS, and Linux, on Python 3.11 through 3.13. They use
 temporary directories only and never touch your real home directory.
 
 ## Style

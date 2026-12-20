@@ -4,7 +4,7 @@
 > local Ollama server, stored in SQLite. Incremental, offline, no cloud.
 
 [![CI](https://github.com/KastamonuAyisi/local-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/KastamonuAyisi/local-rag/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Zero deps](https://img.shields.io/badge/runtime%20deps-stdlib%20only-lightgrey.svg)](pyproject.toml)
 
@@ -40,7 +40,7 @@ similar chunks by cosine similarity.
 
 ## Requirements
 
-- Python **3.9** or newer.
+- Python **3.11** or newer.
 - [Ollama](https://ollama.com/) running locally, with an embedding model pulled
   (default: `embeddinggemma`).
 

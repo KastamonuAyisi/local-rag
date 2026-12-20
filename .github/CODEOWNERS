@@ -1,0 +1,7 @@
+# Default owners for everything in the repository.
+* @KastamonuAyisi
+
+# Security-sensitive areas.
+/.github/workflows/ @KastamonuAyisi
+/local_rag/ @KastamonuAyisi
+/SECURITY.md @KastamonuAyisi

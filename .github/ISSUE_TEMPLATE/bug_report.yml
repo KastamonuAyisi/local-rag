@@ -1,0 +1,77 @@
+name: Bug report
+description: Report something that is broken or behaves unexpectedly.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. The more detail you provide, the faster we
+        can reproduce and fix it. Please do **not** include private file
+        contents or personal data.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands or steps that trigger the problem.
+      placeholder: |
+        1. Run `local-rag index --root ...`
+        2. Run `local-rag search ...`
+        3. See the error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual output / error
+      description: Paste the exact output or error message. Avoid personal paths if possible.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: local-rag version
+      description: Output of `local-rag --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "e.g. Windows 11, Ubuntu 24.04, macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "e.g. 3.12.4"
+    validations:
+      required: true
+  - type: input
+    id: ollama
+    attributes:
+      label: Ollama version and model
+      description: Output of `ollama --version` and the embedding model you use.
+      placeholder: "e.g. 0.5.0, embeddinggemma"
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
+      description: Config file contents (redacted), environment variables, logs, etc.

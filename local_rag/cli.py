@@ -253,13 +253,18 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any, config: dict) -> int:
     try:
         if db_path.exists() and db_path.is_dir():
             raise OSError("path is a directory")
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix" and db_path.is_symlink() and not db_path.exists():
+            raise OSError("path is a dangling symlink")
+        db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             dir=str(db_path.parent), prefix=".local-rag-write-test-", delete=True
         ) as handle:
             handle.write(b"ok")
             handle.flush()
         print("  [ok]   Database directory is writable: {}".format(db_path.parent))
+        if os.name == "posix" and db_path.exists() and db_path.stat().st_mode & 0o077:
+            print("  [warn] Existing database grants group/other permissions. "
+                  "It contains note text; review its permissions and directory.")
     except OSError as exc:
         ok = False
         print("  [fail] Database path is not writable ({}): {}".format(db_path, exc))

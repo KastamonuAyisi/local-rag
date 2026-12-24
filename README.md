@@ -124,6 +124,14 @@ Scans the configured roots and updates the index incrementally. Prints a
 summary of files found, indexed, unchanged, skipped, removed, and errors, plus
 the number of chunks written.
 
+If some configured roots are unavailable, indexing continues for accessible
+roots and preserves cached files in the unavailable roots. Search may return
+stale content from them until they are accessible and indexed again. The
+command warns when cached files are retained. To intentionally remove a root
+from the index, omit it from the configured root list and re-index with the
+roots you want to keep. If every configured root is unavailable, indexing
+fails without pruning the index.
+
 - `--root DIR` — directory (or single file) to index; repeatable. Overrides
   `LOCAL_RAG_ROOTS` and the config file.
 - `--force` — re-embed every file even if its mtime and size are unchanged.
@@ -217,7 +225,14 @@ pass `--root`, set `LOCAL_RAG_ROOTS`, or add `roots` to the config file.
   server. Nothing is sent to a cloud service, and there are no API keys.
 - Proxy environment variables are ignored for Ollama requests.
 - Your notes stay on disk; only the index (chunk text + embeddings) is written
-  to the SQLite database you configure.
+  to the SQLite database you configure. On POSIX systems, a new database is
+  created with owner-only permissions (0600 or stricter), and its newly created
+  immediate parent directory uses 0700 or stricter. Existing file and directory
+  permissions are not changed. Run `local-rag doctor` to check for overly broad
+  permissions on an existing database; if necessary, restrict access to the
+  database and its directory (including any SQLite journal, WAL or shared-memory
+  files) while no process is using it, or rebuild in a trusted private directory.
+  Windows users should review the database's filesystem ACLs.
 - Search snippets are plain text and are never interpreted as HTML.
 
 ## Limitations

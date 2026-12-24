@@ -252,6 +252,10 @@ class IndexTests(CliTestCase):
         cached = self.write("archive/cached.md", "# Note\n\nretained synthetic archive material\n")
         deleted = self.write("archive-old/deleted.md", "# Note\n\ncontent intentionally deleted\n")
         active = self.write("archive-old/active.md", "# Note\n\nactive synthetic note material\n")
+        # SQLite stores absolute paths normalized by file discovery. Match
+        # that spelling on Windows too, where the fixture uses slash paths.
+        cached = os.path.abspath(cached)
+        active = os.path.abspath(active)
         archive = self.path("archive")
         active_root = self.path("archive-old")
         db = self._db()

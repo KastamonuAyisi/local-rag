@@ -140,7 +140,8 @@ def collect_files(roots: Sequence[str]) -> Tuple[List[str], List[str]]:
     """Discover indexable files under *roots*.
 
     Returns (files, missing_roots). Files are absolute paths, sorted and
-    de-duplicated by real path. Symlinks (files and directories) are skipped.
+    de-duplicated by real path. Symlinks (files and directories) are skipped,
+    including explicit linked roots, which count as unavailable.
     """
     files: List[str] = []
     missing: List[str] = []
@@ -148,7 +149,13 @@ def collect_files(roots: Sequence[str]) -> Tuple[List[str], List[str]]:
 
     for root in roots:
         root_path = os.path.abspath(os.path.expanduser(root))
-        if os.path.isfile(root_path) and not is_link_like(root_path):
+        # os.walk(..., followlinks=False) only skips linked descendants;
+        # it still traverses a symbolic link supplied as its starting root.
+        # Treat a linked root like any other unscanned/unavailable root.
+        if is_link_like(root_path):
+            missing.append(root_path)
+            continue
+        if os.path.isfile(root_path):
             candidates = [root_path]
         elif os.path.isdir(root_path):
             candidates = _walk_root(root_path)
@@ -220,7 +227,9 @@ def index_files(
     files, missing = collect_files(roots)
     if missing and len(missing) == len(roots):
         raise LocalRagError(
-            "None of the configured roots exist: {}".format(", ".join(missing))
+            "None of the configured roots exist as supported non-link files/directories: {}".format(
+                ", ".join(missing)
+            )
         )
 
     summary: Dict[str, Any] = {
@@ -232,7 +241,10 @@ def index_files(
         "errors": 0,
         "chunks_written": 0,
         "missing_roots": list(missing),
-        "messages": ["Root does not exist, skipping: {}".format(item) for item in missing],
+        "messages": [
+            "Root does not exist or is a link/unsupported path, skipping: {}".format(item)
+            for item in missing
+        ],
     }
 
     con = connect_db(db_path)

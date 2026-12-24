@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import unittest
 
 from fake_ollama import FakeOllama
@@ -74,6 +75,27 @@ class StatsDoctorTests(CliTestCase):
         self.assertIn("numpy", out)
         self.assertIn("local-rag doctor", out)
         self.assertTrue(os.path.isdir(os.path.dirname(db)))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permissions")
+    def test_doctor_creates_private_parent_and_warns_on_existing_shared_db(self):
+        parent = self.path("newdir")
+        db = os.path.join(parent, "index.sqlite")
+        old_umask = os.umask(0o022)
+        try:
+            with FakeOllama() as server:
+                code, out, err = run_cli(["doctor", "--db", db, "--ollama", server.url])
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(stat.S_IMODE(os.stat(parent).st_mode), 0o700)
+                self.assertFalse(os.path.exists(db))
+                # An existing wider mode must be diagnosed, not changed.
+                self.write("newdir/index.sqlite", b"")
+                os.chmod(db, 0o644)
+                code, out, err = run_cli(["doctor", "--db", db, "--ollama", server.url])
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("[warn] Existing database grants group/other permissions", out)
+                self.assertEqual(stat.S_IMODE(os.stat(db).st_mode), 0o644)
+        finally:
+            os.umask(old_umask)
 
     def test_doctor_reports_missing_model(self):
         with FakeOllama(models={"some-other-model"}) as server:

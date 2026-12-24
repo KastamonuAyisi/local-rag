@@ -81,12 +81,29 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
     try:
         if db_path.exists() and db_path.is_dir():
             raise LocalRagError("Database path is a directory, not a file: {}".format(db_text))
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+        db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name == "posix":
+            # SQLite normally creates an index using 0666 masked by umask.
+            # The index contains the original note text, so reserve a new
+            # file with owner-only permissions before SQLite opens it.
+            # O_EXCL preserves existing files and is safe for concurrent
+            # first-time indexers without changing the process-wide umask.
+            try:
+                fd = os.open(db_text, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                # A dangling link is not an existing database: allowing SQLite
+                # to follow it would create its target with default permissions.
+                if db_path.is_symlink() and not db_path.exists():
+                    raise LocalRagError(
+                        "Database path is a dangling symlink: {}".format(db_text)
+                    )
+            else:
+                os.close(fd)
         return sqlite3.connect(db_text)
     except sqlite3.Error as exc:
         raise LocalRagError("Cannot open database {}: {}".format(db_text, exc)) from exc
     except OSError as exc:
-        raise LocalRagError("Cannot create database directory {}: {}".format(db_path.parent, exc)) from exc
+        raise LocalRagError("Cannot prepare database path {}: {}".format(db_text, exc)) from exc
 
 
 def init_db(con: sqlite3.Connection) -> None:
@@ -165,6 +182,19 @@ def collect_files(roots: Sequence[str]) -> Tuple[List[str], List[str]]:
     return files, missing
 
 
+def _path_in_root(path: str, root: str) -> bool:
+    """Match a cached absolute path to a root, including a single-file root."""
+    # Compare complete path components rather than a string prefix (e.g.
+    # /notes and /notes-old are different roots), including Windows casing.
+    path = os.path.normcase(path)
+    root = os.path.normcase(root)
+    try:
+        return os.path.commonpath((path, root)) == root
+    except ValueError:
+        # Windows paths on different drives cannot share a root.
+        return False
+
+
 def _file_embedding_inputs(chunks: Sequence[Chunk]) -> List[str]:
     return [embedding_text(chunk.heading, chunk.text) for chunk in chunks]
 
@@ -232,7 +262,22 @@ def index_files(
                 continue
             changed.append((path, info))
 
-        removed = [key for key in known if key not in seen]
+        # Files from an unavailable configured root have not been scanned.
+        # Absence from this run's candidates is not evidence of their deletion.
+        removed = []
+        retained = 0
+        for key in known:
+            if key in seen:
+                continue
+            if any(_path_in_root(key, root) for root in missing):
+                retained += 1
+            else:
+                removed.append(key)
+        if retained:
+            summary["messages"].append(
+                "Retained {} cached file(s) in unavailable roots; "
+                "search results may be stale until those roots are accessible.".format(retained)
+            )
         if removed:
             try:
                 con.executemany("DELETE FROM chunks WHERE path=?", [(key,) for key in removed])

@@ -1,7 +1,9 @@
 """Tests for incremental indexing, file discovery and embedding transport."""
 
+import json
 import os
 import sqlite3
+import stat
 import unittest
 from unittest import mock
 
@@ -102,6 +104,65 @@ class IndexTests(CliTestCase):
             self.assertEqual(len(chunk_paths), 1)
             self.assertFalse(any(p.endswith("b.txt") for p in chunk_paths))
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX permissions")
+    def test_new_index_permissions_keep_note_text_private(self):
+        marker = "SYNTHETIC_CONFIDENTIAL_NOTE"
+        note = self.write("notes/private.md", "# Note\n\n{}\n".format(marker))
+        os.chmod(note, 0o600)
+        db = self.path("new-index-dir", "index.sqlite")
+        old_umask = os.umask(0o022)
+        try:
+            with FakeOllama() as server:
+                code, _, err = run_cli(
+                    ["index", "--root", note, "--db", db, "--ollama", server.url]
+                )
+                self.assertEqual(code, 0, err)
+                con = sqlite3.connect(db)
+                try:
+                    self.assertIn(marker, con.execute("SELECT text FROM chunks").fetchone()[0])
+                    self.assertEqual(stat.S_IMODE(os.stat(db).st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(db)).st_mode), 0o700)
+                    # SQLite's transaction journal must inherit the private
+                    # database mode, because it can also contain note text.
+                    con.execute("PRAGMA journal_mode=DELETE")
+                    con.execute("UPDATE chunks SET text='temporary test value'")
+                    self.assertEqual(stat.S_IMODE(os.stat(db + "-journal").st_mode), 0o600)
+                    con.rollback()
+                finally:
+                    con.close()
+                # Reindexing an existing, explicitly shared database must not
+                # silently change its permissions or its existing directory.
+                os.chmod(db, 0o640)
+                os.chmod(os.path.dirname(db), 0o750)
+                code, _, err = run_cli(
+                    ["index", "--root", note, "--db", db, "--ollama", server.url, "--force"]
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(stat.S_IMODE(os.stat(db).st_mode), 0o640)
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(db)).st_mode), 0o750)
+        finally:
+            os.umask(old_umask)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks")
+    def test_dangling_database_symlink_does_not_create_target(self):
+        note = self.write("notes/private.md", "# Note\n\nprivate synthetic content\n")
+        db = self._db()
+        target = self.path("missing-target.sqlite")
+        os.symlink(target, db)
+        with FakeOllama() as server:
+            code, _, err = run_cli(
+                ["index", "--root", note, "--db", db, "--ollama", server.url]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("dangling symlink", err)
+            self.assertTrue(os.path.islink(db))
+            self.assertFalse(os.path.exists(target))
+            self.assertEqual(server.embed_calls, 0)
+            code, out, err = run_cli(["doctor", "--db", db, "--ollama", server.url])
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("path is a dangling symlink", out)
+            self.assertFalse(os.path.exists(target))
+
     def test_force_reembeds_everything(self):
         notes = self._build_notes()
         db = self._db()
@@ -184,6 +245,112 @@ class IndexTests(CliTestCase):
             self.assertIn("None of the configured roots exist", err)
             self.assertNotIn("Traceback", err)
             self.assertFalse(os.path.exists(missing_only_db))
+
+    def test_missing_root_preserves_cache_but_prunes_scanned_root(self):
+        # Similar path prefixes must not prevent real deletions in a
+        # different, available root.
+        cached = self.write("archive/cached.md", "# Note\n\nretained synthetic archive material\n")
+        deleted = self.write("archive-old/deleted.md", "# Note\n\ncontent intentionally deleted\n")
+        active = self.write("archive-old/active.md", "# Note\n\nactive synthetic note material\n")
+        archive = self.path("archive")
+        active_root = self.path("archive-old")
+        db = self._db()
+
+        def snapshot():
+            con = sqlite3.connect(db)
+            try:
+                return (
+                    con.execute("SELECT * FROM files WHERE path=?", (cached,)).fetchall(),
+                    con.execute("SELECT * FROM chunks WHERE path=?", (cached,)).fetchall(),
+                )
+            finally:
+                con.close()
+
+        with FakeOllama() as server:
+            args = [
+                "index", "--root", archive, "--root", active_root,
+                "--db", db, "--ollama", server.url,
+            ]
+            code, out, err = run_cli(args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Indexed: 3", out)
+            before = snapshot()
+            self.assertTrue(before[0] and before[1])
+
+            os.rename(archive, self.path("disconnected-archive"))
+            os.remove(deleted)
+            server.reset()
+            code, out, err = run_cli(args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 1", out)
+            self.assertIn("Unchanged: 1", out)
+            self.assertIn("Root does not exist", err)
+            self.assertIn("Retained 1 cached file(s)", err)
+            self.assertIn("search results may be stale", err)
+            self.assertEqual(server.embed_calls, 0)
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(get_stats(db)["files"], 2)
+            con = sqlite3.connect(db)
+            try:
+                self.assertEqual(
+                    {r[0] for r in con.execute("SELECT path FROM files")}, {cached, active}
+                )
+                self.assertEqual(
+                    {r[0] for r in con.execute("SELECT DISTINCT path FROM chunks")}, {cached, active}
+                )
+            finally:
+                con.close()
+
+            code, out, err = run_cli(
+                ["search", "retained synthetic archive material", "--db", db,
+                 "--ollama", server.url, "--json"]
+            )
+            self.assertEqual(code, 0, err)
+            self.assertIn(cached, [result["path"] for result in json.loads(out)])
+
+            # A restored root can be scanned and omissions are deletions.
+            os.rename(self.path("disconnected-archive"), archive)
+            os.remove(cached)
+            server.reset()
+            code, out, err = run_cli(args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 1", out)
+            self.assertNotIn("Retained", err)
+            self.assertEqual(snapshot(), ([], []))
+            self.assertEqual(get_stats(db)["files"], 1)
+            self.assertEqual(server.embed_calls, 0)
+
+    def test_missing_single_file_root_and_explicit_root_removal(self):
+        cached = self.write("single.md", "# Note\n\nretained synthetic file root\n")
+        available = self.write("other/available.md", "# Note\n\nother synthetic note content\n")
+        db = self._db()
+        with FakeOllama() as server:
+            base = ["--db", db, "--ollama", server.url]
+            code, out, err = run_cli(["index", "--root", cached, "--root", available] + base)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Indexed: 2", out)
+            os.rename(cached, self.path("detached.md"))
+            server.reset()
+            code, out, err = run_cli(["index", "--root", cached, "--root", available] + base)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 0", out)
+            self.assertIn("Retained 1 cached file(s)", err)
+            self.assertEqual(get_stats(db)["files"], 2)
+
+            # All configured roots missing still fails without changing data.
+            code, _, err = run_cli(["index", "--root", cached] + base)
+            self.assertEqual(code, 1)
+            self.assertIn("None of the configured roots exist", err)
+            self.assertEqual(get_stats(db)["files"], 2)
+            self.assertEqual(server.embed_calls, 0)
+
+            # Explicitly omitting a previously indexed root still prunes it.
+            code, out, err = run_cli(["index", "--root", available] + base)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 1", out)
+            self.assertNotIn("Retained", err)
+            self.assertEqual(get_stats(db)["files"], 1)
+            self.assertEqual(server.embed_calls, 0)
 
     def test_empty_root_creates_empty_index(self):
         empty = self.path("empty")

@@ -396,6 +396,99 @@ class IndexTests(CliTestCase):
             self.assertEqual(len(paths), 1)
             self.assertTrue(paths[0].endswith("real.md"))
 
+    def test_explicit_link_roots_are_unavailable(self):
+        marker = "SYNTHETIC_LINK_TARGET_NOT_FOR_INDEXING"
+        self.write("outside/secret.md", "# Secret\n\n{}\n".format(marker))
+        allowed = self.write("notes/real.md", "# Real\n\nordinary allowed note content\n")
+        linked_dir = self.path("linked-outside")
+        linked_file = self.path("linked-secret.md")
+        try:
+            os.symlink(self.path("outside"), linked_dir, target_is_directory=True)
+            os.symlink(self.path("outside", "secret.md"), linked_file)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("symlinks are not available here: {}".format(exc))
+
+        with FakeOllama() as server:
+            db = self._db()
+            code, out, err = run_cli([
+                "index", "--root", linked_dir, "--root", linked_file,
+                "--db", db, "--ollama", server.url,
+            ])
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("None of the configured roots exist", err)
+            self.assertNotIn("Traceback", err)
+            self.assertFalse(os.path.exists(db))
+            self.assertEqual(server.embed_calls, 0)
+
+            code, out, err = run_cli([
+                "index", "--root", linked_dir, "--root", linked_file,
+                "--root", allowed, "--db", db, "--ollama", server.url,
+            ])
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("Files found: 1", out)
+            self.assertIn("Indexed: 1", out)
+            self.assertIn("skipping", err)
+            self.assertEqual(server.embed_calls, 1)
+            self.assertTrue(all(marker not in text for text in server.inputs))
+            con = sqlite3.connect(db)
+            try:
+                self.assertEqual(
+                    con.execute("SELECT path FROM files").fetchall(),
+                    [(os.path.abspath(allowed),)],
+                )
+                self.assertTrue(all(
+                    marker not in row[0] for row in con.execute("SELECT text FROM chunks")
+                ))
+            finally:
+                con.close()
+
+    def test_link_replacing_real_root_preserves_unscanned_cache(self):
+        old = os.path.abspath(self.write("archive/original.md", "# Original\n\npreviously indexed material\n"))
+        active = os.path.abspath(self.write("active/current.md", "# Active\n\ncurrent note material\n"))
+        archive = self.path("archive")
+        active_root = self.path("active")
+        outside = self.path("outside")
+        marker = "SYNTHETIC_LINK_TARGET_NOT_FOR_INDEXING"
+        self.write("outside/secret.md", "# Secret\n\n{}\n".format(marker))
+        db = self._db()
+
+        with FakeOllama() as server:
+            args = ["--db", db, "--ollama", server.url]
+            code, out, err = run_cli([
+                "index", "--root", archive, "--root", active_root, *args,
+            ])
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(get_stats(db)["files"], 2)
+            os.rename(archive, self.path("old-archive"))
+            try:
+                os.symlink(outside, archive, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest("symlinks are not available here: {}".format(exc))
+            server.reset()
+
+            code, out, err = run_cli([
+                "index", "--root", archive, "--root", active_root, *args,
+            ])
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("Retained 1 cached file", err)
+            self.assertIn("Removed: 0", out)
+            self.assertEqual(server.embed_calls, 0)
+            con = sqlite3.connect(db)
+            try:
+                self.assertEqual({row[0] for row in con.execute("SELECT path FROM files")}, {old, active})
+                self.assertTrue(all(
+                    marker not in row[0] for row in con.execute("SELECT text FROM chunks")
+                ))
+            finally:
+                con.close()
+
+            # Omitting the linked root is still the documented way to remove
+            # a previous root's cache intentionally, without chasing its target.
+            code, out, err = run_cli(["index", "--root", active_root, *args])
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("Removed: 1", out)
+            self.assertEqual(get_stats(db)["files"], 1)
+
     def test_binary_file_detected_after_read_removes_stale_rows(self):
         # A file that turns binary after being indexed must lose its stale chunks.
         target = self.write("notes/change.md", "# Note\n\noriginal text content\n")

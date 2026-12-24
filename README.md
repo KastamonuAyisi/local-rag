@@ -132,6 +132,9 @@ from the index, omit it from the configured root list and re-index with the
 roots you want to keep. If every configured root is unavailable, indexing
 fails without pruning the index.
 
+A symbolic link supplied as a root (file or directory) is not followed;
+it is treated as unavailable, with the same cache retention and warning.
+
 - `--root DIR` — directory (or single file) to index; repeatable. Overrides
   `LOCAL_RAG_ROOTS` and the config file.
 - `--force` — re-embed every file even if its mtime and size are unchanged.

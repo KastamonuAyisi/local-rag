@@ -215,6 +215,77 @@ class IndexTests(CliTestCase):
             info = get_stats(db)
             self.assertEqual((info["files"], info["chunks"]), (1, 1))
 
+    def test_directory_traversal_error_aborts_without_pruning(self):
+        notes = self.path("notes")
+        hidden = self.write("notes/blocked/hidden.txt", "synthetic cached note")
+        visible = self.write("notes/visible.md", "synthetic visible note")
+        deleted = self.write("notes/deleted.md", "synthetic deleted note")
+        blocked = self.path("notes", "blocked")
+        db = self._db()
+        args = ["index", "--root", notes, "--db", db]
+        def embed(_client, texts):
+            return [[1.0, 2.0, 3.0] for _ in texts]
+        with mock.patch.object(OllamaClient, "embed", autospec=True, side_effect=embed):
+            self.assertEqual(run_cli(args)[0], 0)
+            os.remove(deleted)
+            with open(db, "rb") as handle:
+                original = handle.read()
+
+            def partial_walk(root, topdown=True, followlinks=False, onerror=None):
+                yield root, ["blocked"], [os.path.basename(visible)]
+                onerror(PermissionError(13, "synthetic PermissionError", blocked))
+
+            with mock.patch("local_rag.store.os.walk", side_effect=partial_walk):
+                code, out, err = run_cli(args)
+            self.assertEqual(code, 1, out + err)
+            self.assertIn("Directory traversal failed; index not updated", err)
+            self.assertIn("Previously cached results may remain searchable", err)
+            with open(db, "rb") as handle:
+                self.assertEqual(handle.read(), original)
+
+            # Recovery is a successful scan: genuine deletions are pruned.
+            os.remove(hidden)
+            code, out, err = run_cli(args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 2", out)
+            self.assertEqual(get_stats(db)["files"], 1)
+
+    def test_directory_root_error_aborts_even_with_other_scanned_root(self):
+        notes = self.path("notes")
+        self.write("notes/hidden.md", "synthetic cached note")
+        other = self.path("other")
+        self.write("other/visible.md", "synthetic visible note")
+        deleted = self.write("other/deleted.md", "synthetic deleted note")
+        db = self._db()
+        args = ["index", "--root", other, "--root", notes, "--db", db]
+        real_walk = os.walk
+
+        def partial_walk(root, topdown=True, followlinks=False, onerror=None):
+            if root == notes:
+                onerror(PermissionError(13, "synthetic PermissionError", root))
+                return
+            yield from real_walk(root, topdown=topdown, followlinks=followlinks, onerror=onerror)
+
+        def embed(_client, texts):
+            return [[1.0, 2.0, 3.0] for _ in texts]
+        with mock.patch.object(OllamaClient, "embed", autospec=True, side_effect=embed):
+            self.assertEqual(run_cli(args)[0], 0)
+            os.remove(deleted)
+            with open(db, "rb") as handle:
+                original = handle.read()
+            with mock.patch("local_rag.store.os.walk", side_effect=partial_walk):
+                code, out, err = run_cli(args)
+                self.assertEqual(code, 1, out + err)
+                self.assertIn("Directory traversal failed; index not updated", err)
+                code, out, err = run_cli(["index", "--root", notes, "--db", db])
+                self.assertEqual(code, 1, out + err)
+            with open(db, "rb") as handle:
+                self.assertEqual(handle.read(), original)
+            code, out, err = run_cli(args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Removed: 1", out)
+            self.assertEqual(get_stats(db)["files"], 2)
+
     def test_missing_roots(self):
         notes = self._build_notes()
         db = self._db()

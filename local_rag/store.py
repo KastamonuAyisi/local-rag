@@ -112,8 +112,13 @@ def init_db(con: sqlite3.Connection) -> None:
     con.commit()
 
 
-def _on_walk_error(_exc: OSError) -> None:
-    return None
+def _on_walk_error(exc: OSError) -> None:
+    # An incomplete directory traversal is not evidence of file deletion.
+    # Discovery runs before SQLite is opened, so abort the entire update.
+    raise LocalRagError(
+        "Directory traversal failed; index not updated. Previously cached "
+        "results may remain searchable: {}".format(exc.filename or "unknown directory")
+    ) from exc
 
 
 def _walk_root(root: str) -> List[str]:

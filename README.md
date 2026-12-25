@@ -130,7 +130,10 @@ stale content from them until they are accessible and indexed again. The
 command warns when cached files are retained. To intentionally remove a root
 from the index, omit it from the configured root list and re-index with the
 roots you want to keep. If every configured root is unavailable, indexing
-fails without pruning the index.
+fails without pruning the index. An unexpected directory traversal error
+(such as a permission error from the filesystem) aborts the entire index
+update before opening the index. Retry after the scan error is resolved.
+Previously cached results may still be searchable after a failed update.
 
 A symbolic link supplied as a root (file or directory) is not followed;
 it is treated as unavailable, with the same cache retention and warning.
@@ -235,7 +238,12 @@ pass `--root`, set `LOCAL_RAG_ROOTS`, or add `roots` to the config file.
   permissions on an existing database; if necessary, restrict access to the
   database and its directory (including any SQLite journal, WAL or shared-memory
   files) while no process is using it, or rebuild in a trusted private directory.
-  Windows users should review the database's filesystem ACLs.
+  Windows users should review the database's filesystem ACLs. An index is
+  a separate copy of note text; search does not recheck the source file's
+  permissions or existence. A source permission change is not a revocation
+  mechanism for cached text. Restrict access to the database itself and
+  deliberately remove or rebuild the index when previously indexed content
+  must no longer be available.
 - Search snippets are plain text and are never interpreted as HTML.
 
 ## Limitations
